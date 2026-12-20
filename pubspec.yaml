@@ -1,7 +1,7 @@
 name: nvapp_mobile
 description: "NvApp Mobile - Namaz Vakitleri Uygulaması"
 publish_to: 'none'
-version: 2.0.0+2
+version: 2.2.0+3
 
 environment:
   sdk: ^3.10.4
@@ -22,6 +22,12 @@ dependencies:
   archive: ^3.6.1
   xml: ^6.5.0
   http: ^1.2.2
+  vibration: ^2.0.0
+  flutter_compass: ^0.8.1
+  geolocator: ^13.0.2
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+
 
 dev_dependencies:
   flutter_test:

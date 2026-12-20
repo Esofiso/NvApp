@@ -1,28 +1,35 @@
 // @esofiso
-// v2.1 - Gelişmiş Mobil Sürüm
+// v2.3 - TR/EN, Hibrit Kıble (Uydu Işını + Pusula), Dairesel Tesbih, 0-100 Koyuluk, Bildirim Testi
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_compass/flutter_compass.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+import 'package:latlong2/latlong.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:vibration/vibration.dart';
 import 'package:xml/xml.dart';
 
+import 'l10n.dart';
 import 'sozler_verisi.dart';
 
 // ============================================================================
@@ -135,7 +142,6 @@ class TarihYardimci {
     final s = ham.trim();
     if (s.isEmpty) return null;
 
-    // 01.01.2026 veya 01/01/2026
     final noktaMatch = RegExp(r'^(\d{1,2})[./-](\d{1,2})[./-](\d{4})').firstMatch(s);
     if (noktaMatch != null) {
       final g = int.tryParse(noktaMatch.group(1)!);
@@ -146,7 +152,6 @@ class TarihYardimci {
       }
     }
 
-    // 2026-01-01
     final isoMatch = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(s);
     if (isoMatch != null) {
       final y = int.tryParse(isoMatch.group(1)!);
@@ -157,7 +162,6 @@ class TarihYardimci {
       }
     }
 
-    // "01 Ocak 2026 Perşembe" veya "1 Ocak 2026"
     final parcalar = s.split(RegExp(r'\s+'));
     if (parcalar.length >= 3) {
       final g = int.tryParse(parcalar[0]);
@@ -217,6 +221,7 @@ class TarihYardimci {
   static String? ozelGunBul(
     DateTime an, {
     required bool aksamSonrasi,
+    required String lang,
     String? bugunHicri,
     String? yarinHicri,
   }) {
@@ -235,26 +240,24 @@ class TarihYardimci {
       hGun = hesap.$3;
     }
 
-    // Bayramlar
-    if (hAy == 10 && (hGun >= 1 && hGun <= 3)) return 'Ramazan Bayramı';
-    if (hAy == 12 && (hGun >= 10 && hGun <= 13)) return 'Kurban Bayramı';
-
-    // Kandil geceleri
-    if (hAy == 9 && hGun == 27) return 'Kadir Gecesi';
-    if (hAy == 3 && hGun == 12) return 'Mevlid Kandili';
-    if (hAy == 7 && hGun == 27) return 'Miraç Kandili';
-    if (hAy == 8 && hGun == 15) return 'Berat Kandili';
-    if (hAy == 7 && hGun <= 7 && kontrolTarihi.weekday == DateTime.friday) {
-      return 'Regaip Kandili';
+    final en = lang == 'en';
+    if (hAy == 10 && (hGun >= 1 && hGun <= 3)) {
+      return en ? 'Eid al-Fitr' : 'Ramazan Bayramı';
     }
-
-    // Ramazan Ayı
-    if (hAy == 9) return 'Ramazan Ayı';
-
-    // Cuma (Perşembe akşamından Cuma akşamına kadar)
+    if (hAy == 12 && (hGun >= 10 && hGun <= 13)) {
+      return en ? 'Eid al-Adha' : 'Kurban Bayramı';
+    }
+    if (hAy == 9 && hGun == 27) return en ? 'Laylat al-Qadr' : 'Kadir Gecesi';
+    if (hAy == 3 && hGun == 12) return en ? 'Mawlid Night' : 'Mevlid Kandili';
+    if (hAy == 7 && hGun == 27) return en ? 'Isra & Miraj' : 'Miraç Kandili';
+    if (hAy == 8 && hGun == 15) return en ? 'Mid-Shaban' : 'Berat Kandili';
+    if (hAy == 7 && hGun <= 7 && kontrolTarihi.weekday == DateTime.friday) {
+      return en ? 'Raghaib Night' : 'Regaip Kandili';
+    }
+    if (hAy == 9) return en ? 'Ramadan' : 'Ramazan Ayı';
     if ((an.weekday == DateTime.friday && !aksamSonrasi) ||
         (an.weekday == DateTime.thursday && aksamSonrasi)) {
-      return 'Hayırlı Cumalar';
+      return en ? 'Jumuah Mubarak' : 'Hayırlı Cumalar';
     }
     return null;
   }
@@ -300,7 +303,6 @@ class VeriYonetimServisi {
     return 'vakitler_${slug.isEmpty ? DateTime.now().millisecondsSinceEpoch : slug}.csv';
   }
 
-  /// CSV metnini tipli GunlukVakit haritasına dönüştürür.
   static Map<String, GunlukVakit> csvCoz(String rawData) {
     final sonuc = <String, GunlukVakit>{};
     final satirlar = const LineSplitter().convert(rawData);
@@ -322,7 +324,6 @@ class VeriYonetimServisi {
     final tarih = TarihYardimci.turkceTarihCoz(parcalar[0]);
     if (tarih == null) return null;
 
-    // 8+ sütunlu Diyanet formatı: [Miladi, Hicri, İmsak, Güneş, Öğle, İkindi, Akşam, Yatsı]
     if (parcalar.length >= 8 && _saatRegex.hasMatch(parcalar[2])) {
       final vakitler = parcalar.sublist(2, 8).map(_saatiNormalizeEt).toList();
       if (vakitler.every((v) => _saatRegex.hasMatch(v))) {
@@ -333,7 +334,6 @@ class VeriYonetimServisi {
       }
     }
 
-    // 7 sütunlu Hicri'siz format: [Miladi, İmsak, Güneş, Öğle, İkindi, Akşam, Yatsı]
     if (_saatRegex.hasMatch(parcalar[1])) {
       final vakitler = parcalar.sublist(1, 7).map(_saatiNormalizeEt).toList();
       if (vakitler.every((v) => _saatRegex.hasMatch(v))) {
@@ -354,11 +354,9 @@ class VeriYonetimServisi {
     return '${p[0].padLeft(2, '0')}:${p[1].padLeft(2, '0')}';
   }
 
-  /// Diyanet .xlsx dosyasını (inlineStr + sharedStrings destekli) çözer.
   static ImportSonucu xlsxCoz(Uint8List bytes, String dosyaAdi) {
     final archive = ZipDecoder().decodeBytes(bytes);
 
-    // 1. Varsa sharedStrings.xml'i oku
     final sharedStrings = <String>[];
     for (final file in archive) {
       if (file.isFile && file.name.toLowerCase() == 'xl/sharedstrings.xml') {
@@ -372,7 +370,6 @@ class VeriYonetimServisi {
       }
     }
 
-    // 2. İlk çalışma sayfasını bul (sheet1.xml)
     ArchiveFile? sheetFile;
     for (final file in archive) {
       final lower = file.name.toLowerCase();
@@ -421,7 +418,6 @@ class VeriYonetimServisi {
       if (maxCol < 0) continue;
       final satirList = List<String>.generate(maxCol + 1, (i) => hucreler[i] ?? '');
 
-      // Başlıktan şehir adı yakala: "Ankara Namaz Vakitleri | Diyanet..."
       if (satirList.isNotEmpty) {
         final ilk = satirList[0];
         if (ilk.contains('Namaz Vakitleri')) {
@@ -472,7 +468,6 @@ class VeriYonetimServisi {
     return temiz[0].toUpperCase() + temiz.substring(1);
   }
 
-  /// Kalıcı olarak uygulama klasörüne kaydeder (mevcut dosya varsa tarihleri birleştirir).
   static Future<String> sehirVerisiKaydet(
     String sehirAdi,
     List<GunlukVakit> yeniKayitlar, {
@@ -500,7 +495,6 @@ class VeriYonetimServisi {
     return dosyaYolu;
   }
 
-  /// Online Katman 1: 1 Aylık Resmi Diyanet Tablosu (Habertürk / Diyanet kaynağı)
   static Future<List<GunlukVakit>> internettenAylikDiyanetCek(String sehirAdi) async {
     final slug = TarihYardimci.sehirSlug(sehirAdi);
     final url = Uri.parse('https://www.haberturk.com/namaz-vakitleri/$slug');
@@ -509,14 +503,14 @@ class VeriYonetimServisi {
     }).timeout(const Duration(seconds: 15));
 
     if (resp.statusCode != 200) {
-      throw Exception('Sunucu hatası (${resp.statusCode}). Şehir adını kontrol edin.');
+      throw Exception('HTTP ${resp.statusCode}');
     }
 
     final html = utf8.decode(resp.bodyBytes, allowMalformed: true);
     final tableMatch = RegExp(r'<tbody[^>]*>(.*?)</tbody>', dotAll: true, caseSensitive: false)
         .firstMatch(html);
     if (tableMatch == null) {
-      throw Exception('İmsakiye tablosu bulunamadı. 1 Yıllık API yöntemini deneyin.');
+      throw Exception('Tablo bulunamadı.');
     }
 
     final trMatches = RegExp(r'<tr[^>]*>(.*?)</tr>', dotAll: true, caseSensitive: false)
@@ -547,13 +541,10 @@ class VeriYonetimServisi {
       }
     }
 
-    if (kayitlar.isEmpty) {
-      throw Exception('Tablodan vakit verisi okunamadı.');
-    }
+    if (kayitlar.isEmpty) throw Exception('Veri okunamadı.');
     return kayitlar;
   }
 
-  /// Online Katman 2: 1 Yıllık Diyanet Metodu (Aladhan API method=13, Tüm Dünya)
   static Future<List<GunlukVakit>> internettenYillikApiCek(
     String sehirAdi, {
     String ulke = 'Turkey',
@@ -563,19 +554,15 @@ class VeriYonetimServisi {
     final uri = Uri.https('api.aladhan.com', '/v1/calendarByCity/$hedefYil', {
       'city': sehirAdi.trim(),
       'country': ulke.trim(),
-      'method': '13', // Diyanet İşleri Başkanlığı, Turkey
+      'method': '13',
     });
 
     final resp = await http.get(uri).timeout(const Duration(seconds: 25));
-    if (resp.statusCode != 200) {
-      throw Exception('API yanıt vermedi (${resp.statusCode}).');
-    }
+    if (resp.statusCode != 200) throw Exception('API HTTP ${resp.statusCode}');
 
     final jsonMap = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
     final data = jsonMap['data'];
-    if (data is! Map<String, dynamic>) {
-      throw Exception('Geçersiz API yanıtı.');
-    }
+    if (data is! Map<String, dynamic>) throw Exception('Geçersiz API yanıtı.');
 
     final kayitlar = <GunlukVakit>[];
     for (var ay = 1; ay <= 12; ay++) {
@@ -588,7 +575,7 @@ class VeriYonetimServisi {
         if (timings == null || dateObj == null) continue;
 
         final greg = dateObj['gregorian'] as Map<String, dynamic>?;
-        final gregStr = greg?['date']?.toString() ?? ''; // dd-MM-yyyy
+        final gregStr = greg?['date']?.toString() ?? '';
         final tarih = TarihYardimci.turkceTarihCoz(gregStr);
         if (tarih == null) continue;
 
@@ -621,15 +608,13 @@ class VeriYonetimServisi {
       }
     }
 
-    if (kayitlar.isEmpty) {
-      throw Exception('Bu şehir için veri bulunamadı.');
-    }
+    if (kayitlar.isEmpty) throw Exception('Bu şehir için veri bulunamadı.');
     return kayitlar;
   }
 }
 
 // ============================================================================
-// 3. BİLDİRİM SERVİSİ (MEVCUT KANALLAR VE ALARM MODU KORUNDU)
+// 3. BİLDİRİM SERVİSİ (FALLBACK + ANDROID 14+ DÜZELTMESİ + TEST)
 // ============================================================================
 
 class NotificationService {
@@ -685,26 +670,87 @@ class NotificationService {
       );
 
   Future<void> bildirimKur(int id, String vakitAdi, DateTime vakit,
-      int dakikaKala, bool isAlarm) async {
+      int dakikaKala, bool isAlarm, {String lang = 'tr'}) async {
     final hedef = vakit.subtract(Duration(minutes: dakikaKala));
     if (hedef.isBefore(DateTime.now())) return;
+
+    final baslik = lang == 'en'
+        ? (dakikaKala == 0
+            ? '$vakitAdi Time!'
+            : '$dakikaKala min until $vakitAdi')
+        : (dakikaKala == 0
+            ? '$vakitAdi Vakti Girdi!'
+            : '$vakitAdi Vaktine $dakikaKala dk Kaldı');
+
+    final icerik = lang == 'en'
+        ? (isAlarm ? 'Tap to dismiss alarm' : 'Prayer time reminder')
+        : (isAlarm ? 'Alarmı kapatmak için dokunun' : 'Vakit hatırlatıcısı');
+
+    final detay = NotificationDetails(
+      android: isAlarm ? _alarmDetails : _standardDetails,
+    );
+    final tzHedef = tz.TZDateTime.from(hedef, tz.local);
 
     try {
       await _notificationsPlugin.zonedSchedule(
         id,
-        dakikaKala == 0
-            ? '$vakitAdi Vakti Girdi!'
-            : '$vakitAdi Vaktine $dakikaKala dk Kaldı',
-        isAlarm ? 'Alarmı kapatmak için dokunun' : 'Vakit hatırlatıcısı',
-        tz.TZDateTime.from(hedef, tz.local),
-        NotificationDetails(
-          android: isAlarm ? _alarmDetails : _standardDetails,
-        ),
+        baslik,
+        icerik,
+        tzHedef,
+        detay,
         androidScheduleMode: AndroidScheduleMode.alarmClock,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
       );
-    } catch (_) {}
+    } catch (_) {
+      try {
+        await _notificationsPlugin.zonedSchedule(
+          id,
+          baslik,
+          icerik,
+          tzHedef,
+          detay,
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+        );
+      } catch (e) {
+        debugPrint('Bildirim kurulamadı: $e');
+      }
+    }
+  }
+
+  Future<String> testBildirimiGonder() async {
+    final hedef = tz.TZDateTime.now(tz.local).add(const Duration(seconds: 5));
+    try {
+      await _notificationsPlugin.zonedSchedule(
+        999,
+        'NvApp Test',
+        'Zamanlanmış bildirim çalışıyor!',
+        hedef,
+        NotificationDetails(android: _standardDetails),
+        androidScheduleMode: AndroidScheduleMode.alarmClock,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      return '5 sn sonraya kuruldu (alarmClock)';
+    } catch (e) {
+      try {
+        await _notificationsPlugin.zonedSchedule(
+          999,
+          'NvApp Test',
+          'Yedek mod ile çalıştı!',
+          hedef,
+          NotificationDetails(android: _standardDetails),
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+        );
+        return '5 sn sonraya kuruldu (inexact)';
+      } catch (e2) {
+        return 'Hata: $e2';
+      }
+    }
   }
 
   Future<void> iptalEt() async => await _notificationsPlugin.cancelAll();
@@ -728,7 +774,7 @@ class NamazApp extends StatefulWidget {
 }
 
 class _NamazAppState extends State<NamazApp> {
-  ThemeMode _themeMode = ThemeMode.system;
+  double _koyuluk = 0.0; // 0 = açık, 100 = koyu
 
   @override
   void initState() {
@@ -738,20 +784,28 @@ class _NamazAppState extends State<NamazApp> {
 
   Future<void> _baslat() async {
     await initializeDateFormatting('tr_TR', null);
+    await initializeDateFormatting('en_US', null);
     await notificationService.init();
     final prefs = await SharedPreferences.getInstance();
     if (mounted) {
-      setState(() => _themeMode = (prefs.getBool('isDarkMode') ?? false)
-          ? ThemeMode.dark
-          : ThemeMode.light);
+      final kayitliKoyuluk = prefs.getDouble('koyulukSeviyesi');
+      final eskiDark = prefs.getBool('isDarkMode') ?? false;
+      setState(() {
+        _koyuluk = kayitliKoyuluk ?? (eskiDark ? 100.0 : 0.0);
+      });
     }
   }
 
-  void toggleTheme() async {
+  Future<void> _koyulukDegistir(double yeniDeger) async {
+    final v = yeniDeger.clamp(0.0, 100.0);
+    setState(() => _koyuluk = v);
     final prefs = await SharedPreferences.getInstance();
-    setState(() => _themeMode =
-        _themeMode == ThemeMode.light ? ThemeMode.dark : ThemeMode.light);
-    await prefs.setBool('isDarkMode', _themeMode == ThemeMode.dark);
+    await prefs.setDouble('koyulukSeviyesi', v);
+    await prefs.setBool('isDarkMode', v >= 50.0);
+  }
+
+  void _hizliTemaDegistir() {
+    _koyulukDegistir(_koyuluk >= 50.0 ? 0.0 : 100.0);
   }
 
   @override
@@ -761,8 +815,12 @@ class _NamazAppState extends State<NamazApp> {
       title: 'NvApp Mobile',
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.blue),
       darkTheme: ThemeData.dark(useMaterial3: true),
-      themeMode: _themeMode,
-      home: AnaSayfa(onThemeToggle: toggleTheme),
+      themeMode: _koyuluk >= 50.0 ? ThemeMode.dark : ThemeMode.light,
+      home: AnaSayfa(
+        koyulukSeviyesi: _koyuluk,
+        onThemeToggle: _hizliTemaDegistir,
+        onKoyulukChanged: _koyulukDegistir,
+      ),
     );
   }
 }
@@ -772,8 +830,17 @@ class _NamazAppState extends State<NamazApp> {
 // ============================================================================
 
 class AnaSayfa extends StatefulWidget {
+  final double koyulukSeviyesi;
   final VoidCallback onThemeToggle;
-  const AnaSayfa({super.key, required this.onThemeToggle});
+  final ValueChanged<double> onKoyulukChanged;
+
+  const AnaSayfa({
+    super.key,
+    required this.koyulukSeviyesi,
+    required this.onThemeToggle,
+    required this.onKoyulukChanged,
+  });
+
   @override
   State<AnaSayfa> createState() => _AnaSayfaState();
 }
@@ -797,26 +864,25 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
   DateTime gosterilenTarih = DateTime.now();
   DateTime _sonKontrolGunu = DateTime.now();
   bool veriYuklendi = false;
+  bool eksikVeriGuncelleniyor = false;
 
-  // Yeni ayarlar
+  // Ayarlar
+  String seciliDil = 'tr';
   String seciliTema = 'vakit_dinamik';
   bool ozelGunTemasiAktif = true;
   bool hicriGoster = false;
   bool sozGoster = true;
+  bool koyulukBariAcik = false;
   late int aktifSozIndex;
-
-  final List<String> vakitIsimleri = const [
-    'İmsak',
-    'Güneş',
-    'Öğle',
-    'İkindi',
-    'Akşam',
-    'Yatsı',
-  ];
 
   Map<int, int> alarmAyarlari = {};
   Map<int, bool> alarmTipleri = {};
   Timer? _sayacTimer;
+  Timer? _koyulukBarTimer;
+
+  String t(String key) => AppL10n.tr(seciliDil, key);
+  List<String> get vakitIsimleri => AppL10n.vakitIsimleri(seciliDil);
+  String get localeKod => seciliDil == 'en' ? 'en_US' : 'tr_TR';
 
   List<String> get tumSehirIsimleri {
     final set = <String>{...varsayilanAssetSehirler.keys, ...ozelSehirDosyalari.keys};
@@ -842,6 +908,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sayacTimer?.cancel();
+    _koyulukBarTimer?.cancel();
     super.dispose();
   }
 
@@ -873,12 +940,18 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       } catch (_) {}
     }
 
+    final sistemDili =
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'en'
+            ? 'en'
+            : 'tr';
+
     setState(() {
       ozelSehirDosyalari = yuklenenOzel;
       secilenSehir = prefs.getString('secilenSehir') ?? 'Çorum';
       if (!tumSehirIsimleri.contains(secilenSehir)) {
         secilenSehir = 'Çorum';
       }
+      seciliDil = prefs.getString('seciliDil') ?? sistemDili;
       seciliTema = prefs.getString('seciliTema') ?? 'vakit_dinamik';
       ozelGunTemasiAktif = prefs.getBool('ozelGunTemasiAktif') ?? true;
       sozGoster = prefs.getBool('sozGoster') ?? true;
@@ -945,8 +1018,26 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) {
         setState(() => veriYuklendi = true);
-        _mesajGoster('Veri yüklenirken hata oluştu: $e');
+        _mesajGoster('$e');
       }
+    }
+  }
+
+  Future<void> _eksikVeriyiInternettenGuncelle() async {
+    if (eksikVeriGuncelleniyor) return;
+    setState(() => eksikVeriGuncelleniyor = true);
+    try {
+      List<GunlukVakit> kayitlar;
+      try {
+        kayitlar = await VeriYonetimServisi.internettenYillikApiCek(secilenSehir);
+      } catch (_) {
+        kayitlar = await VeriYonetimServisi.internettenAylikDiyanetCek(secilenSehir);
+      }
+      await _yeniSehirVerisiniKaydetVeSec(secilenSehir, kayitlar);
+    } catch (e) {
+      _mesajGoster('$e');
+    } finally {
+      if (mounted) setState(() => eksikVeriGuncelleniyor = false);
     }
   }
 
@@ -1011,6 +1102,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
               v,
               dk,
               isAlarm,
+              lang: seciliDil,
             );
           }
         }
@@ -1021,7 +1113,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
   void _sayaciGuncelle() {
     final simdi = DateTime.now();
 
-    // Gece yarısı geçişi kontrolü
     if (!TarihYardimci.ayniGun(simdi, _sonKontrolGunu)) {
       _sonKontrolGunu = simdi;
       _gunuBelirle(simdi);
@@ -1054,7 +1145,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
         if (i > 0) {
           baslangicZamani = bugunKayit.vakitZamani(i - 1);
         } else {
-          // Gece yarısı - İmsak arası: dünün yatsı vakti başlangıç
           final dun = simdi.subtract(const Duration(days: 1));
           baslangicZamani = vakitHaritasi[TarihYardimci.anahtar(dun)]?.vakitZamani(5) ??
               DateTime(simdi.year, simdi.month, simdi.day, 0, 0);
@@ -1063,7 +1153,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       }
     }
 
-    // Yatsı vakti geçmişse hedef ertesi günün İmsak vaktidir
     if (hedefZaman == null) {
       bulunanIndex = 5;
       baslangicZamani = bugunKayit.vakitZamani(5);
@@ -1099,7 +1188,19 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     }
   }
 
-  // --- ÖZEL GÜN & TEMA HESAPLARI ---
+  void _koyulukBariniAc() {
+    HapticFeedback.mediumImpact();
+    setState(() => koyulukBariAcik = true);
+    _koyulukBariZamanlayiciYenile();
+  }
+
+  void _koyulukBariZamanlayiciYenile() {
+    _koyulukBarTimer?.cancel();
+    _koyulukBarTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => koyulukBariAcik = false);
+    });
+  }
+
   String? _aktifOzelGun() {
     final simdi = DateTime.now();
     final bugunKayit = vakitHaritasi[TarihYardimci.anahtar(simdi)];
@@ -1110,13 +1211,24 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     return TarihYardimci.ozelGunBul(
       simdi,
       aksamSonrasi: aksamSonrasi,
+      lang: seciliDil,
       bugunHicri: bugunKayit?.hicriTarih,
       yarinHicri: yarinKayit?.hicriTarih,
     );
   }
 
-  LinearGradient _getArkaplanGradient(bool isDark, int index, String? ozelGun) {
-    // 1. Özel gün teması (Altın sarısı geçişli)
+  LinearGradient _getArkaplanGradient(int index, String? ozelGun) {
+    final lightGrad = _getTemaGradient(false, index, ozelGun);
+    final darkGrad = _getTemaGradient(true, index, ozelGun);
+    final oran = (widget.koyulukSeviyesi / 100.0).clamp(0.0, 1.0);
+
+    if (oran <= 0.0) return lightGrad;
+    if (oran >= 1.0) return darkGrad;
+
+    return LinearGradient.lerp(lightGrad, darkGrad, oran) ?? darkGrad;
+  }
+
+  LinearGradient _getTemaGradient(bool isDark, int index, String? ozelGun) {
     if (ozelGunTemasiAktif && ozelGun != null) {
       if (isDark) {
         return const LinearGradient(
@@ -1132,7 +1244,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       );
     }
 
-    // 2. Seçilebilir sabit temalar
     switch (seciliTema) {
       case 'minimal_koyu':
         return const LinearGradient(
@@ -1313,7 +1424,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  // --- DOSYADAN VERİ İMPORT ETME (.xlsx / .csv) ---
   Future<void> _dosyadanIceAktar() async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -1328,10 +1438,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       if (bytes == null && picked.path != null) {
         bytes = await File(picked.path!).readAsBytes();
       }
-      if (bytes == null) {
-        _mesajGoster('Dosya okunamadı.');
-        return;
-      }
+      if (bytes == null) return;
 
       final ext = (picked.extension ?? '').toLowerCase();
       final ImportSonucu sonuc = (ext == 'xlsx')
@@ -1347,13 +1454,13 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       final sehirAdi = await _sehirAdiOnayDialogu(
         baslangicAdi: sonuc.onerilenSehir,
         bilgi:
-            '${sonuc.kayitlar.length} günlük veri okundu\n(${DateFormat('dd.MM.yyyy').format(sonuc.kayitlar.first.tarih)} - ${DateFormat('dd.MM.yyyy').format(sonuc.kayitlar.last.tarih)})',
+            '${sonuc.kayitlar.length} gün (${DateFormat('dd.MM.yyyy').format(sonuc.kayitlar.first.tarih)} - ${DateFormat('dd.MM.yyyy').format(sonuc.kayitlar.last.tarih)})',
       );
       if (sehirAdi == null || sehirAdi.trim().isEmpty) return;
 
       await _yeniSehirVerisiniKaydetVeSec(sehirAdi.trim(), sonuc.kayitlar);
     } catch (e) {
-      _mesajGoster('İçe aktarma hatası: $e');
+      _mesajGoster('$e');
     }
   }
 
@@ -1365,7 +1472,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Şehri Kaydet'),
+        title: Text(t('kaydet')),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1376,9 +1483,9 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
               TextField(
                 controller: controller,
                 autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Şehir Adı',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: t('sehir_etiket'),
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ],
@@ -1387,11 +1494,11 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('İptal'),
+            child: Text(t('iptal')),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Kaydet'),
+            child: Text(t('kaydet')),
           ),
         ],
       ),
@@ -1417,10 +1524,9 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     await prefs.setString('ozelSehirDosyalari', jsonEncode(ozelSehirDosyalari));
     await prefs.setString('secilenSehir', sehirAdi);
     await _hizliVeriYukle();
-    _mesajGoster('$sehirAdi için ${kayitlar.length} günlük veri kaydedildi.');
+    _mesajGoster('$sehirAdi: ${kayitlar.length} gün');
   }
 
-  // --- DOĞRUDAN İNTERNETTEN VERİ ÇEKME KATMANI (OVERFLOW DÜZELTİLDİ) ---
   void _internettenVeriCekDialogu() {
     final sehirCtrl = TextEditingController(text: secilenSehir);
     final ulkeCtrl = TextEditingController(text: 'Turkey');
@@ -1432,7 +1538,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('İnternetten Veri Çek'),
+          title: Text(t('internetten_cek')),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1440,9 +1546,9 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                 TextField(
                   controller: sehirCtrl,
                   enabled: !yukleniyor,
-                  decoration: const InputDecoration(
-                    labelText: 'Şehir (Örn: İstanbul, İzmir, Leuven)',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: t('sehir_etiket'),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1450,9 +1556,9 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   TextField(
                     controller: ulkeCtrl,
                     enabled: !yukleniyor,
-                    decoration: const InputDecoration(
-                      labelText: 'Ülke (Örn: Turkey, Belgium)',
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      labelText: t('ulke_etiket'),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                 const SizedBox(height: 12),
@@ -1469,16 +1575,16 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         enabled: !yukleniyor,
-                        title: const Text('1 Yıllık (Diyanet Metodu API)'),
-                        subtitle: const Text('365 gün + Hicri tarih, tüm dünya'),
+                        title: Text(t('yillik_api')),
+                        subtitle: Text(t('yillik_api_alt')),
                         value: 'yillik_api',
                       ),
                       RadioListTile<String>(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         enabled: !yukleniyor,
-                        title: const Text('1 Aylık Resmi Diyanet Tablosu'),
-                        subtitle: const Text('Türkiye şehirleri (tam Diyanet saati)'),
+                        title: Text(t('aylik_diyanet')),
+                        subtitle: Text(t('aylik_diyanet_alt')),
                         value: 'aylik_diyanet',
                       ),
                     ],
@@ -1488,7 +1594,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   const SizedBox(height: 12),
                   const LinearProgressIndicator(),
                   const SizedBox(height: 6),
-                  const Text('Vakitler indiriliyor...', style: TextStyle(fontSize: 12)),
+                  Text(t('guncelleniyor'), style: const TextStyle(fontSize: 12)),
                 ],
               ],
             ),
@@ -1496,7 +1602,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
           actions: [
             TextButton(
               onPressed: yukleniyor ? null : () => Navigator.pop(ctx),
-              child: const Text('İptal'),
+              child: Text(t('iptal')),
             ),
             ElevatedButton(
               onPressed: yukleniyor
@@ -1518,10 +1624,10 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                         await _yeniSehirVerisiniKaydetVeSec(sehir, kayitlar);
                       } catch (e) {
                         setDialogState(() => yukleniyor = false);
-                        _mesajGoster('İndirme hatası: $e');
+                        _mesajGoster('$e');
                       }
                     },
-              child: const Text('Çek ve Kaydet'),
+              child: Text(t('cek_ve_kaydet')),
             ),
           ],
         ),
@@ -1529,7 +1635,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     );
   }
 
-  // --- ŞEHİR SEÇİMİ VE YÖNETİMİ MENÜSÜ (OVERFLOW DÜZELTİLDİ) ---
   void _sehirSecimiYap(BuildContext context) {
     showModalBottomSheet(
       context: context,
@@ -1543,11 +1648,11 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                   child: Text(
-                    'Şehirler ve Veri Kaynağı',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                    t('sehirler_ve_veri'),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
                   ),
                 ),
                 ...tumSehirIsimleri.map((s) {
@@ -1566,8 +1671,8 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                       ),
                     ),
                     subtitle: ozelMi
-                        ? const Text('İçe aktarılan / indirilen veri',
-                            style: TextStyle(fontSize: 11))
+                        ? Text(t('ice_aktarilan_veri'),
+                            style: const TextStyle(fontSize: 11))
                         : null,
                     trailing: ozelMi && !varsayilanAssetSehirler.containsKey(s)
                         ? IconButton(
@@ -1603,8 +1708,8 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                 ListTile(
                   dense: true,
                   leading: const Icon(Icons.upload_file, color: Colors.teal),
-                  title: const Text('Dosyadan İçe Aktar (Diyanet Excel / CSV)'),
-                  subtitle: const Text('1 yıllık veya 1 aylık .xlsx / .csv dosyası'),
+                  title: Text(t('dosyadan_ice_aktar')),
+                  subtitle: Text(t('dosyadan_ice_aktar_alt')),
                   onTap: () {
                     Navigator.pop(ctx);
                     _dosyadanIceAktar();
@@ -1613,8 +1718,8 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                 ListTile(
                   dense: true,
                   leading: const Icon(Icons.cloud_download_outlined, color: Colors.blue),
-                  title: const Text('İnternetten Otomatik Çek (Diyanet)'),
-                  subtitle: const Text('Şehir seçip doğrudan indir'),
+                  title: Text(t('internetten_cek')),
+                  subtitle: Text(t('internetten_cek_alt')),
                   onTap: () {
                     Navigator.pop(ctx);
                     _internettenVeriCekDialogu();
@@ -1623,8 +1728,8 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                 ListTile(
                   dense: true,
                   leading: const Icon(Icons.open_in_browser, color: Colors.amber),
-                  title: const Text('Diyanet Sitesini Aç'),
-                  subtitle: const Text('Resmi 1 yıllık Excel indirmek için'),
+                  title: Text(t('diyanet_sitesini_ac')),
+                  subtitle: Text(t('diyanet_sitesini_ac_alt')),
                   onTap: () {
                     Navigator.pop(ctx);
                     _linkAc('https://namazvakitleri.diyanet.gov.tr');
@@ -1639,15 +1744,14 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     );
   }
 
-  // --- TEMA VE GÖRÜNÜM MENÜSÜ (OVERFLOW DÜZELTİLDİ) ---
-  void _temaMenusuAc(BuildContext context) {
-    final temalar = const [
-      ('vakit_dinamik', 'Güneşe / Vakte Bağlı', Icons.wb_twilight),
-      ('klasik', 'Klasik (Gündüz / Gece)', Icons.brightness_4),
-      ('zumrut', 'Zümrüt Yeşili', Icons.eco_outlined),
-      ('gece_mavisi', 'Gece Mavisi', Icons.nights_stay_outlined),
-      ('gun_batimi', 'Gün Batımı', Icons.gradient),
-      ('minimal_koyu', 'Saf Siyah (AMOLED)', Icons.contrast),
+  void _temaVeDilMenusuAc(BuildContext context) {
+    final temalar = [
+      ('vakit_dinamik', t('tema_vakit_dinamik'), Icons.wb_twilight),
+      ('klasik', t('tema_klasik'), Icons.brightness_4),
+      ('zumrut', t('tema_zumrut'), Icons.eco_outlined),
+      ('gece_mavisi', t('tema_gece_mavisi'), Icons.nights_stay_outlined),
+      ('gun_batimi', t('tema_gun_batimi'), Icons.gradient),
+      ('minimal_koyu', t('tema_minimal_koyu'), Icons.contrast),
     ];
 
     showModalBottomSheet(
@@ -1663,13 +1767,39 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                     child: Text(
-                      'Temalar ve Görünüm',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                      t('temalar_ve_dil'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(t('dil'), style: const TextStyle(fontWeight: FontWeight.w600)),
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(value: 'tr', label: Text('Türkçe')),
+                            ButtonSegment(value: 'en', label: Text('English')),
+                          ],
+                          selected: {seciliDil},
+                          onSelectionChanged: (sel) async {
+                            final yeniDil = sel.first;
+                            setState(() => seciliDil = yeniDil);
+                            setSheetState(() {});
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString('seciliDil', yeniDil);
+                            _alarmlariYonet();
+                            _widgetTakviminiGuncelle();
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(),
                   RadioGroup<String>(
                     groupValue: seciliTema,
                     onChanged: (val) async {
@@ -1682,11 +1812,11 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: temalar
-                          .map((t) => RadioListTile<String>(
+                          .map((item) => RadioListTile<String>(
                                 dense: true,
-                                secondary: Icon(t.$3),
-                                title: Text(t.$2),
-                                value: t.$1,
+                                secondary: Icon(item.$3),
+                                title: Text(item.$2),
+                                value: item.$1,
                               ))
                           .toList(),
                     ),
@@ -1694,8 +1824,8 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   const Divider(),
                   SwitchListTile(
                     dense: true,
-                    title: const Text('Özel Gün Teması (Altın Geçiş)'),
-                    subtitle: const Text('Cuma, Ramazan, Kandiller ve Bayramlar'),
+                    title: Text(t('ozel_gun_temasi')),
+                    subtitle: Text(t('ozel_gun_temasi_alt')),
                     value: ozelGunTemasiAktif,
                     onChanged: (val) async {
                       setState(() => ozelGunTemasiAktif = val);
@@ -1706,13 +1836,23 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   ),
                   SwitchListTile(
                     dense: true,
-                    title: const Text('Günün Hadisi / Özlü Söz'),
+                    title: Text(t('gunun_sozu')),
                     value: sozGoster,
                     onChanged: (val) async {
                       setState(() => sozGoster = val);
                       setSheetState(() {});
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setBool('sozGoster', val);
+                    },
+                  ),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.notifications_active_outlined),
+                    title: const Text('Bildirim Testi (5 sn)'),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      final sonuc = await notificationService.testBildirimiGonder();
+                      _mesajGoster(sonuc);
                     },
                   ),
                   const SizedBox(height: 8),
@@ -1727,7 +1867,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = widget.koyulukSeviyesi >= 50.0;
     final bugunMu = TarihYardimci.ayniGun(gosterilenTarih, DateTime.now());
     final ozelGun = _aktifOzelGun();
     final contentColor = _getTextColor(isDark, ozelGun);
@@ -1736,7 +1876,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     final hicriMetin = (gosterilenVakit != null && gosterilenVakit!.hicriTarih.isNotEmpty)
         ? gosterilenVakit!.hicriTarih
         : TarihYardimci.hicriMetinHesapla(gosterilenTarih);
-    final miladiMetin = DateFormat('dd MMMM yyyy', 'tr_TR').format(gosterilenTarih);
+    final miladiMetin = DateFormat('dd MMMM yyyy', localeKod).format(gosterilenTarih);
     final aktifSoz = diniSozler[aktifSozIndex % diniSozler.length];
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -1755,15 +1895,24 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
           backgroundColor: Colors.transparent,
           elevation: 0,
           leadingWidth: 56,
-          leading: Center(
-            child: Text(
-              'NV',
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 25,
-                fontWeight: FontWeight.w900,
-                color: contentColor,
-                letterSpacing: -2,
+          leading: Tooltip(
+            message: t('temalar_ve_dil'),
+            child: GestureDetector(
+              onLongPress: () {
+                HapticFeedback.mediumImpact();
+                _temaVeDilMenusuAc(context);
+              },
+              child: Center(
+                child: Text(
+                  'NV',
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 25,
+                    fontWeight: FontWeight.w900,
+                    color: contentColor,
+                    letterSpacing: -2,
+                  ),
+                ),
               ),
             ),
           ),
@@ -1786,7 +1935,22 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
           centerTitle: true,
           actions: [
             IconButton(
-              tooltip: 'Tesbih',
+              tooltip: t('kible'),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              icon: Icon(Icons.explore_outlined, color: contentColor, size: 20),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => KibleSayfasi(lang: seciliDil),
+                  ),
+                );
+              },
+            ),
+            IconButton(
+              tooltip: t('tesbih'),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
@@ -1799,14 +1963,14 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
               },
             ),
             IconButton(
-              tooltip: 'Vakit Grafiği',
+              tooltip: t('grafik'),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
               icon: Icon(Icons.show_chart_rounded, color: contentColor, size: 21),
               onPressed: () {
                 if (vakitHaritasi.isEmpty) {
-                  _mesajGoster('Grafik için vakit verisi bulunamadı.');
+                  _mesajGoster(t('veri_yok_baslik'));
                   return;
                 }
                 Navigator.push(
@@ -1814,6 +1978,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   MaterialPageRoute(
                     builder: (_) => VakitGrafikSayfasi(
                       sehirAdi: secilenSehir,
+                      lang: seciliDil,
                       kayitlar: vakitHaritasi.values.toList()
                         ..sort((a, b) => a.tarih.compareTo(b.tarih)),
                     ),
@@ -1821,25 +1986,18 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                 );
               },
             ),
-            IconButton(
-              tooltip: 'Temalar',
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-              icon: Icon(Icons.palette_outlined, color: contentColor, size: 20),
-              onPressed: () => _temaMenusuAc(context),
-            ),
-            IconButton(
-              tooltip: 'Karanlık / Açık Mod',
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.only(right: 6),
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-              icon: Icon(
-                isDark ? Icons.light_mode : Icons.dark_mode,
-                color: contentColor,
-                size: 20,
+            InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: widget.onThemeToggle,
+              onLongPress: _koyulukBariniAc,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Icon(
+                  isDark ? Icons.light_mode : Icons.dark_mode,
+                  color: contentColor,
+                  size: 20,
+                ),
               ),
-              onPressed: widget.onThemeToggle,
             ),
           ],
         ),
@@ -1855,13 +2013,12 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
           },
           child: Stack(
             children: [
-              // ARKAPLAN GRADIENT
               AnimatedContainer(
-                duration: const Duration(milliseconds: 500),
+                duration: const Duration(milliseconds: 220),
                 width: double.infinity,
                 height: double.infinity,
                 decoration: BoxDecoration(
-                  gradient: _getArkaplanGradient(isDark, aktifIndex, ozelGun),
+                  gradient: _getArkaplanGradient(aktifIndex, ozelGun),
                 ),
               ),
 
@@ -1878,9 +2035,9 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   ? const Center(child: CircularProgressIndicator())
                   : Column(
                       children: [
-                        SizedBox(height: MediaQuery.of(context).padding.top + 64),
+                        SizedBox(height: MediaQuery.of(context).padding.top + 52),
 
-                        // TARİH SATIRI (BASILI TUTUNCA HİCRİ TARİH GÖSTERİR)
+                        // TARİH SATIRI
                         GestureDetector(
                           onLongPress: () {
                             HapticFeedback.mediumImpact();
@@ -1937,7 +2094,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                         ),
                         const SizedBox(height: 8),
 
-                        // "VAKTİN ÇIKMASINA" YAZISI VE TAM ARKASINDA YÜZDE İLERLEME BARI
                         if (bugunMu)
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 54),
@@ -1972,7 +2128,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                                       ),
                                     ),
                                     Text(
-                                      '         VAKTİN ÇIKMASINA         ',
+                                      t('vaktin_cikmasina'),
                                       style: TextStyle(
                                         fontSize: 12,
                                         letterSpacing: 2,
@@ -1999,7 +2155,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                         Text(
                           bugunMu
                               ? kalanSure
-                              : DateFormat('EEEE', 'tr_TR')
+                              : DateFormat('EEEE', localeKod)
                                   .format(gosterilenTarih),
                           style: TextStyle(
                             fontSize: bugunMu ? 48 : 34,
@@ -2012,7 +2168,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                           TextButton.icon(
                             onPressed: _hizliVeriYukle,
                             icon: Icon(Icons.replay, color: contentColor),
-                            label: Text('Bugüne Dön',
+                            label: Text(t('bugune_don'),
                                 style: TextStyle(color: contentColor)),
                           ),
                         Padding(
@@ -2023,121 +2179,183 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                               color: contentColor.withValues(alpha: 0.2)),
                         ),
 
-                        // 6 VAKİT LİSTESİ (DAHA KOMPAKT ARALIKLARLA)
                         Expanded(
-                          child: ListView.builder(
-                            padding: EdgeInsets.zero,
-                            itemCount: 6,
-                            itemBuilder: (context, i) {
-                              final suanMi = bugunMu && i == aktifIndex;
-                              final gecmisMi = bugunMu && i < aktifIndex;
-                              final saat = (gosterilenVakit != null &&
-                                      i < gosterilenVakit!.vakitler.length)
-                                  ? gosterilenVakit!.vakitler[i]
-                                  : '--:--';
-
-                              final alarmDk = alarmAyarlari[i] ?? -1;
-                              final isAlarm = alarmTipleri[i] ?? false;
-                              final alarmRenk = isAlarm
-                                  ? Colors.purpleAccent
-                                  : Colors.blue.withValues(alpha: 0.9);
-
-                              return Opacity(
-                                opacity: gecmisMi ? 0.35 : 1.0,
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(
-                                      horizontal: 24, vertical: 9),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 4, vertical: 1.25),
-                                  decoration: BoxDecoration(
-                                    color: suanMi
-                                        ? (isDark
-                                            ? Colors.white
-                                                .withValues(alpha: 0.15)
-                                            : (contentColor == Colors.white
-                                                ? Colors.white
-                                                    .withValues(alpha: 0.2)
-                                                : Colors.black.withValues(
-                                                    alpha: 0.05)))
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: suanMi
-                                        ? Border.all(
-                                            color: contentColor, width: 1.5)
-                                        : null,
-                                  ),
-                                  child: ListTile(
-                                    dense: true,
-                                    minTileHeight: 42,
-                                    visualDensity:
-                                        const VisualDensity(vertical: -3),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 0),
-                                    onLongPress: () =>
-                                        _ozelAlarmMenusu(context, i),
-                                    leading: Icon(
-                                      suanMi
-                                          ? Icons.access_time_filled
-                                          : (i == 1
-                                              ? Icons.wb_sunny
-                                              : Icons.circle),
-                                      color: i == 1 && !gecmisMi
-                                          ? Colors.amber
-                                          : (suanMi
-                                              ? contentColor
-                                              : contentColor
-                                                  .withValues(alpha: 0.4)),
-                                      size: suanMi ? 26 : 16,
-                                    ),
-                                    title: Row(
+                          child: gosterilenVakit == null
+                              ? Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 32),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
+                                        Icon(Icons.cloud_off_rounded,
+                                            size: 42,
+                                            color: contentColor
+                                                .withValues(alpha: 0.6)),
+                                        const SizedBox(height: 10),
                                         Text(
-                                          vakitIsimleri[i],
+                                          t('veri_yok_baslik'),
+                                          textAlign: TextAlign.center,
                                           style: TextStyle(
-                                            fontSize: 22,
-                                            color: contentColor,
-                                            fontWeight: suanMi
-                                                ? FontWeight.bold
-                                                : FontWeight.normal,
+                                            color: contentColor
+                                                .withValues(alpha: 0.85),
+                                            fontSize: 15,
                                           ),
                                         ),
-                                        if (alarmDk != -1)
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                left: 8.0),
-                                            child: Transform.rotate(
-                                              angle: -0.2,
-                                              child: Text(
-                                                alarmDk == 0
-                                                    ? '◉'
-                                                    : '$alarmDk dk',
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: alarmRenk,
-                                                  fontStyle: FontStyle.italic,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
+                                        const SizedBox(height: 14),
+                                        ElevatedButton.icon(
+                                          onPressed: eksikVeriGuncelleniyor
+                                              ? null
+                                              : _eksikVeriyiInternettenGuncelle,
+                                          icon: eksikVeriGuncelleniyor
+                                              ? const SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                          strokeWidth: 2),
+                                                )
+                                              : const Icon(
+                                                  Icons.cloud_download_outlined),
+                                          label: Text(eksikVeriGuncelleniyor
+                                              ? t('guncelleniyor')
+                                              : t('internetten_guncelle')),
+                                        ),
                                       ],
                                     ),
-                                    trailing: Text(
-                                      saat,
-                                      style: TextStyle(
-                                        fontSize: 24,
-                                        color: contentColor,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
                                   ),
+                                )
+                              : ListView.builder(
+                                  padding: EdgeInsets.zero,
+                                  itemCount: 6,
+                                  itemBuilder: (context, i) {
+                                    final suanMi = bugunMu && i == aktifIndex;
+                                    final gecmisMi = bugunMu && i < aktifIndex;
+                                    final saat =
+                                        (i < gosterilenVakit!.vakitler.length)
+                                            ? gosterilenVakit!.vakitler[i]
+                                            : '--:--';
+
+                                    final alarmDk = alarmAyarlari[i] ?? -1;
+                                    final isAlarm = alarmTipleri[i] ?? false;
+                                    final alarmRenk = isAlarm
+                                        ? Colors.purpleAccent
+                                        : Colors.blue.withValues(alpha: 0.9);
+
+                                    IconData ikonData;
+                                    Color ikonRenk;
+                                    if (suanMi) {
+                                      ikonData = Icons.access_time_filled;
+                                      ikonRenk = contentColor;
+                                    } else if (i == 1) {
+                                      ikonData = Icons.wb_sunny;
+                                      ikonRenk = gecmisMi
+                                          ? contentColor.withValues(alpha: 0.4)
+                                          : Colors.amber;
+                                    } else if (i == 4) {
+                                      ikonData = Icons.nightlight_round;
+                                      ikonRenk = gecmisMi
+                                          ? contentColor.withValues(alpha: 0.4)
+                                          : Colors.lightBlueAccent;
+                                    } else {
+                                      ikonData = Icons.circle;
+                                      ikonRenk =
+                                          contentColor.withValues(alpha: 0.4);
+                                    }
+
+                                    return Opacity(
+                                      opacity: gecmisMi ? 0.35 : 1.0,
+                                      child: Container(
+                                        margin: const EdgeInsets.symmetric(
+                                            horizontal: 24, vertical: 7),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 4, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: suanMi
+                                              ? (isDark
+                                                  ? Colors.white
+                                                      .withValues(alpha: 0.15)
+                                                  : (contentColor ==
+                                                          Colors.white
+                                                      ? Colors.white.withValues(
+                                                          alpha: 0.2)
+                                                      : Colors.black.withValues(
+                                                          alpha: 0.05)))
+                                              : Colors.transparent,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          border: suanMi
+                                              ? Border.all(
+                                                  color: contentColor,
+                                                  width: 1.5)
+                                              : null,
+                                        ),
+                                        child: ListTile(
+                                          dense: true,
+                                          minTileHeight: 42,
+                                          visualDensity:
+                                              const VisualDensity(vertical: -3),
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                                  horizontal: 10, vertical: 0),
+                                          onLongPress: () =>
+                                              _ozelAlarmMenusu(context, i),
+                                          leading: Icon(
+                                            ikonData,
+                                            color: ikonRenk,
+                                            size: suanMi ? 26 : 18,
+                                          ),
+                                          title: Row(
+                                            children: [
+                                              Text(
+                                                vakitIsimleri[i],
+                                                style: TextStyle(
+                                                  fontSize: 22,
+                                                  color: contentColor,
+                                                  fontWeight: suanMi
+                                                      ? FontWeight.bold
+                                                      : FontWeight.normal,
+                                                ),
+                                              ),
+                                              if (alarmDk != -1)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                          left: 8.0),
+                                                  child: Transform.rotate(
+                                                    angle: -0.2,
+                                                    child: Text(
+                                                      alarmDk == 0
+                                                          ? '◉'
+                                                          : '$alarmDk dk',
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        color: alarmRenk,
+                                                        fontStyle:
+                                                            FontStyle.italic,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          trailing: Text(
+                                            saat,
+                                            style: TextStyle(
+                                              fontSize: 24,
+                                              color: contentColor,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
-                              );
-                            },
-                          ),
                         ),
 
-                        // HADİS / ÖZLÜ SÖZ ALANI
                         if (sozGoster)
                           GestureDetector(
                             onTap: () {
@@ -2211,6 +2429,53 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
+
+              if (koyulukBariAcik)
+                Positioned(
+                  top: MediaQuery.of(context).padding.top + 54,
+                  left: 24,
+                  right: 24,
+                  child: Material(
+                    elevation: 6,
+                    borderRadius: BorderRadius.circular(14),
+                    color: Colors.black.withValues(alpha: 0.82),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 6),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.light_mode,
+                              size: 16, color: Colors.amber),
+                          Expanded(
+                            child: Slider(
+                              value: widget.koyulukSeviyesi,
+                              min: 0,
+                              max: 100,
+                              divisions: 100,
+                              label: '${widget.koyulukSeviyesi.round()}%',
+                              onChanged: (val) {
+                                widget.onKoyulukChanged(val);
+                                _koyulukBariZamanlayiciYenile();
+                              },
+                            ),
+                          ),
+                          const Icon(Icons.dark_mode,
+                              size: 16, color: Colors.lightBlueAccent),
+                          const SizedBox(width: 6),
+                          Text(
+                            '${widget.koyulukSeviyesi.round()}',
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -2218,7 +2483,6 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
     );
   }
 
-  // --- ALARM MENÜSÜ (OVERFLOW KORUMALI) ---
   void _ozelAlarmMenusu(BuildContext context, int index) {
     showModalBottomSheet(
       context: context,
@@ -2230,15 +2494,16 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Padding(
-                  padding: EdgeInsets.all(16.0),
+                Padding(
+                  padding: const EdgeInsets.all(16.0),
                   child: Text(
-                    'Hatırlatıcı Ayarla',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                    t('hatirlatici_ayarla'),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 18),
                   ),
                 ),
                 ListTile(
-                  title: const Text('Kapat'),
+                  title: Text(t('kapat')),
                   leading: const Icon(Icons.alarm_off),
                   onTap: () {
                     alarmDegistir(index, -1);
@@ -2246,7 +2511,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   },
                 ),
                 ListTile(
-                  title: const Text('Tam Vaktinde'),
+                  title: Text(t('tam_vaktinde')),
                   leading: const Icon(Icons.alarm),
                   onTap: () {
                     alarmDegistir(index, 0, isAlarm: false);
@@ -2254,7 +2519,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   },
                 ),
                 ListTile(
-                  title: const Text('15 Dakika Kala'),
+                  title: Text('15 ${t('dk_kala')}'),
                   leading: const Icon(Icons.timer),
                   onTap: () {
                     alarmDegistir(index, 15, isAlarm: false);
@@ -2262,7 +2527,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   },
                 ),
                 ListTile(
-                  title: const Text('30 Dakika Kala'),
+                  title: Text('30 ${t('dk_kala')}'),
                   leading: const Icon(Icons.timer),
                   onTap: () {
                     alarmDegistir(index, 30, isAlarm: false);
@@ -2270,7 +2535,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   },
                 ),
                 ListTile(
-                  title: const Text('60 Dakika Kala'),
+                  title: Text('60 ${t('dk_kala')}'),
                   leading: const Icon(Icons.timer),
                   onTap: () {
                     alarmDegistir(index, 60, isAlarm: false);
@@ -2278,8 +2543,8 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   },
                 ),
                 ListTile(
-                  title: const Text('Özel Ayarla...'),
-                  subtitle: const Text('Dakika ve Alarm Modu'),
+                  title: Text(t('ozel_ayarla')),
+                  subtitle: Text(t('ozel_ayarla_alt')),
                   leading: const Icon(Icons.edit_note),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -2303,7 +2568,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setStateDialog) => AlertDialog(
-          title: const Text('Özel Hatırlatıcı'),
+          title: Text(t('ozel_hatirlatici')),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -2312,19 +2577,17 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   controller: controller,
                   keyboardType: TextInputType.number,
                   autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: 'Örn: 45, 75...',
-                    labelText: 'Kaç dakika önce?',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    hintText: '45, 75...',
+                    labelText: t('kac_dk_once'),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 20),
                 SwitchListTile(
-                  title: const Text('Alarm Modu'),
+                  title: Text(t('alarm_modu')),
                   subtitle: Text(
-                    isAlarmMode
-                        ? 'Sürekli çalar (Mor)'
-                        : 'Tek bildirim sesi (Mavi)',
+                    isAlarmMode ? t('alarm_modu_acik') : t('alarm_modu_kapali'),
                     style: const TextStyle(fontSize: 12),
                   ),
                   secondary: Icon(
@@ -2341,7 +2604,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('İptal'),
+              child: Text(t('iptal')),
             ),
             ElevatedButton(
               onPressed: () {
@@ -2351,7 +2614,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
                   Navigator.pop(ctx);
                 }
               },
-              child: const Text('Kaydet'),
+              child: Text(t('kaydet')),
             ),
           ],
         ),
@@ -2361,7 +2624,7 @@ class _AnaSayfaState extends State<AnaSayfa> with WidgetsBindingObserver {
 }
 
 // ============================================================================
-// 6. TESBİH SAYFASI (SİMSİYAH TAM EKRAN, 33'LÜK SAYAÇ + TUR + TİTREŞİM)
+// 6. TESBİH SAYFASI (SİMSİYAH + YARI SAYDAM DAİRESEL 33 BONCUK + TİTREŞİM)
 // ============================================================================
 
 class TesbihSayfasi extends StatefulWidget {
@@ -2371,8 +2634,8 @@ class TesbihSayfasi extends StatefulWidget {
 }
 
 class _TesbihSayfasiState extends State<TesbihSayfasi> {
-  int _sayac = 0; // 0..32 (33 olunca sıfırlanır)
-  int _tur = 0;   // Her 33'te 1 artar
+  int _sayac = 0;
+  int _tur = 0;
 
   @override
   void initState() {
@@ -2402,20 +2665,34 @@ class _TesbihSayfasiState extends State<TesbihSayfasi> {
     await prefs.setInt('tesbih_tur', _tur);
   }
 
+  Future<void> _kisaTitret() async {
+    try {
+      final hasVib = await Vibration.hasVibrator();
+      if (hasVib) {
+        await Vibration.vibrate(duration: 80);
+        return;
+      }
+    } catch (_) {}
+    HapticFeedback.heavyImpact();
+  }
+
   void _artir() {
+    bool turTamamlandi = false;
     setState(() {
       _sayac += 1;
       if (_sayac >= 33) {
         _sayac = 0;
         _tur += 1;
-        HapticFeedback.vibrate();
+        turTamamlandi = true;
       }
     });
+    if (turTamamlandi) {
+      _kisaTitret();
+    }
     _kaydet();
   }
 
   void _sifirla() {
-    HapticFeedback.selectionClick();
     setState(() {
       _sayac = 0;
       _tur = 0;
@@ -2432,7 +2709,11 @@ class _TesbihSayfasiState extends State<TesbihSayfasi> {
         onTap: _artir,
         child: Stack(
           children: [
-            // Ortada küçük iki sayı
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _TesbihBoncukPainter(aktifSayi: _sayac),
+              ),
+            ),
             Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2459,8 +2740,6 @@ class _TesbihSayfasiState extends State<TesbihSayfasi> {
                 ],
               ),
             ),
-
-            // Sol üstte çok soluk çıkış ikonu
             Positioned(
               top: 24,
               left: 12,
@@ -2470,8 +2749,6 @@ class _TesbihSayfasiState extends State<TesbihSayfasi> {
                 onPressed: () => Navigator.pop(context),
               ),
             ),
-
-            // Sağ altta çok soluk sıfırlama ikonu
             Positioned(
               bottom: 20,
               right: 14,
@@ -2488,17 +2765,499 @@ class _TesbihSayfasiState extends State<TesbihSayfasi> {
   }
 }
 
+class _TesbihBoncukPainter extends CustomPainter {
+  final int aktifSayi;
+  const _TesbihBoncukPainter({required this.aktifSayi});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const toplam = 33;
+    final merkez = Offset(size.width / 2, size.height / 2);
+    final yaricap = math.min(size.width, size.height) * 0.34;
+
+    final pasifPaint = Paint()
+      ..color = Colors.grey.withValues(alpha: 0.08)
+      ..style = PaintingStyle.fill;
+
+    final aktifPaint = Paint()
+      ..color = Colors.grey.withValues(alpha: 0.32)
+      ..style = PaintingStyle.fill;
+
+    for (int i = 0; i < toplam; i++) {
+      final aci = -math.pi / 2 + (2 * math.pi * i / toplam);
+      final pt = Offset(
+        merkez.dx + yaricap * math.cos(aci),
+        merkez.dy + yaricap * math.sin(aci),
+      );
+      final aktif = i < aktifSayi;
+      canvas.drawCircle(pt, aktif ? 4.4 : 2.6, aktif ? aktifPaint : pasifPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TesbihBoncukPainter oldDelegate) =>
+      oldDelegate.aktifSayi != aktifSayi;
+}
+
 // ============================================================================
-// 7. ETKİLEŞİMLİ (KAYDIRILABİLİR & YAKINLAŞTIRILABİLİR) VAKİT GRAFİĞİ
+// 7. KIBLE PUSULASI SAYFASI (HİBRİT: UYDU IŞINI + PUSULA)
+// ============================================================================
+
+class KibleSayfasi extends StatefulWidget {
+  final String lang;
+  const KibleSayfasi({super.key, required this.lang});
+
+  @override
+  State<KibleSayfasi> createState() => _KibleSayfasiState();
+}
+
+class _KibleSayfasiState extends State<KibleSayfasi> {
+  static const double _kabeLat = 21.422487;
+  static const double _kabeLon = 39.826206;
+  static const LatLng _kabeLatLng = LatLng(_kabeLat, _kabeLon);
+
+  final MapController _mapController = MapController();
+
+  double? _kibleAcisi;
+  double? _pusulaAcisi;
+  double? _mesafeKm;
+  LatLng? _kullaniciKonumu;
+
+  String? _hataMesaji;
+  bool _yukleniyor = true;
+  bool _hizaliydi = false;
+  bool _haritaModu = true;
+  bool _kabeyeUzaklastirildi = false;
+
+  StreamSubscription<CompassEvent>? _compassSub;
+
+  String t(String key) => AppL10n.tr(widget.lang, key);
+
+  @override
+  void initState() {
+    super.initState();
+    _baslat();
+  }
+
+  @override
+  void dispose() {
+    _compassSub?.cancel();
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _baslat() async {
+    setState(() {
+      _yukleniyor = true;
+      _hataMesaji = null;
+    });
+
+    try {
+      final servisAcik = await Geolocator.isLocationServiceEnabled();
+      if (!servisAcik) {
+        setState(() {
+          _yukleniyor = false;
+          _hataMesaji = t('kible_konum_kapali');
+        });
+        return;
+      }
+
+      var izin = await Geolocator.checkPermission();
+      if (izin == LocationPermission.denied) {
+        izin = await Geolocator.requestPermission();
+      }
+      if (izin == LocationPermission.denied ||
+          izin == LocationPermission.deniedForever) {
+        setState(() {
+          _yukleniyor = false;
+          _hataMesaji = t('kible_izin_gerekli');
+        });
+        return;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
+
+      final userLatLng = LatLng(pos.latitude, pos.longitude);
+      final bearing = _kibleHesapla(pos.latitude, pos.longitude);
+      final mesafeMetre = Geolocator.distanceBetween(
+        pos.latitude,
+        pos.longitude,
+        _kabeLat,
+        _kabeLon,
+      );
+
+      setState(() {
+        _kullaniciKonumu = userLatLng;
+        _kibleAcisi = bearing;
+        _mesafeKm = mesafeMetre / 1000.0;
+        _yukleniyor = false;
+      });
+
+      final events = FlutterCompass.events;
+      if (events != null) {
+        _compassSub?.cancel();
+        _compassSub = events.listen((event) {
+          final heading = event.heading;
+          if (heading == null || !mounted) return;
+          final normalized = (heading + 360) % 360;
+          final fark = _aciFarki(_kibleAcisi!, normalized).abs();
+          final simdiHizali = fark <= 3.0;
+
+          if (simdiHizali && !_hizaliydi) {
+            _hizalanmaTitret();
+          }
+          _hizaliydi = simdiHizali;
+
+          setState(() => _pusulaAcisi = normalized);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _yukleniyor = false;
+          _hataMesaji = '$e';
+        });
+      }
+    }
+  }
+
+  Future<void> _hizalanmaTitret() async {
+    try {
+      final hasVib = await Vibration.hasVibrator();
+      if (hasVib) {
+        await Vibration.vibrate(duration: 80);
+        return;
+      }
+    } catch (_) {}
+    HapticFeedback.mediumImpact();
+  }
+
+  double _kibleHesapla(double latDeg, double lonDeg) {
+    final lat1 = latDeg * math.pi / 180.0;
+    final lon1 = lonDeg * math.pi / 180.0;
+    final lat2 = _kabeLat * math.pi / 180.0;
+    final lon2 = _kabeLon * math.pi / 180.0;
+    final dLon = lon2 - lon1;
+
+    final y = math.sin(dLon);
+    final x = math.cos(lat1) * math.tan(lat2) - math.sin(lat1) * math.cos(dLon);
+    final brng = math.atan2(y, x) * 180.0 / math.pi;
+    return (brng + 360.0) % 360.0;
+  }
+
+  double _aciFarki(double hedef, double mevcut) {
+    return (hedef - mevcut + 540) % 360 - 180;
+  }
+
+  void _konumaYakinlas() {
+    final konum = _kullaniciKonumu;
+    if (konum == null) return;
+    setState(() => _kabeyeUzaklastirildi = false);
+    _mapController.move(konum, 18.2);
+  }
+
+  void _kabeyeUzaklastir() {
+    final konum = _kullaniciKonumu;
+    if (konum == null) return;
+    setState(() => _kabeyeUzaklastirildi = true);
+    final bounds = LatLngBounds.fromPoints([konum, _kabeLatLng]);
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: bounds,
+        padding: const EdgeInsets.fromLTRB(48, 96, 48, 110),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fark = (_kibleAcisi != null && _pusulaAcisi != null)
+        ? _aciFarki(_kibleAcisi!, _pusulaAcisi!)
+        : null;
+    final hizali = fark != null && fark.abs() <= 3.0;
+    final okRengi = hizali ? Colors.greenAccent.shade400 : Colors.blueAccent;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(t('kible_baslik')),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: SegmentedButton<bool>(
+              style: SegmentedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              segments: [
+                ButtonSegment<bool>(
+                  value: true,
+                  icon: const Icon(Icons.satellite_alt, size: 16),
+                  label: Text(t('kible_harita'), style: const TextStyle(fontSize: 12)),
+                ),
+                ButtonSegment<bool>(
+                  value: false,
+                  icon: const Icon(Icons.explore, size: 16),
+                  label: Text(t('kible_pusula'), style: const TextStyle(fontSize: 12)),
+                ),
+              ],
+              selected: {_haritaModu},
+              onSelectionChanged: (sel) {
+                setState(() => _haritaModu = sel.first);
+              },
+            ),
+          ),
+        ],
+      ),
+      body: _yukleniyor
+          ? const Center(child: CircularProgressIndicator())
+          : _hataMesaji != null && _kullaniciKonumu == null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.location_off_rounded, size: 48),
+                        const SizedBox(height: 12),
+                        Text(_hataMesaji!, textAlign: TextAlign.center),
+                        const SizedBox(height: 16),
+                        ElevatedButton(
+                          onPressed: _baslat,
+                          child: Text(t('tekrar_dene')),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : _haritaModu
+                  ? _buildUyduHaritasi()
+                  : _buildPusulaEkrani(isDark, fark, hizali, okRengi),
+    );
+  }
+
+  Widget _buildUyduHaritasi() {
+    final konum = _kullaniciKonumu;
+    if (konum == null) {
+      return Center(child: Text(t('kible_izin_gerekli')));
+    }
+
+    return Stack(
+      children: [
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: konum,
+            initialZoom: 18.2,
+            minZoom: 2.5,
+            maxZoom: 19.5,
+          ),
+          children: [
+            TileLayer(
+              urlTemplate:
+                  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+              userAgentPackageName: 'com.example.nvapp_mobile',
+            ),
+            PolylineLayer(
+              polylines: [
+                Polyline(
+                  points: [_kabeLatLng, konum],
+                  strokeWidth: 3.5,
+                  color: Colors.amberAccent,
+                ),
+              ],
+            ),
+            MarkerLayer(
+              markers: [
+                Marker(
+                  point: _kabeLatLng,
+                  width: 44,
+                  height: 44,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.75),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.amber, width: 2),
+                    ),
+                    child: const Icon(
+                      Icons.mosque,
+                      color: Colors.amber,
+                      size: 22,
+                    ),
+                  ),
+                ),
+                Marker(
+                  point: konum,
+                  width: 42,
+                  height: 42,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.blueAccent.withValues(alpha: 0.25),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2.5),
+                    ),
+                    child: const Center(
+                      child: CircleAvatar(
+                        radius: 6,
+                        backgroundColor: Colors.lightBlueAccent,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        Positioned(
+          top: 12,
+          left: 14,
+          right: 14,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white24),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '${t('kible_baslik')}: ${_kibleAcisi?.toStringAsFixed(1) ?? '--'}°',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  '${t('kabe_mesafe')}: ${_mesafeKm?.toStringAsFixed(0) ?? '--'} km',
+                  style: const TextStyle(
+                    color: Colors.amberAccent,
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Positioned(
+          left: 14,
+          bottom: 20,
+          child: FloatingActionButton.extended(
+            onPressed: _kabeyeUzaklastirildi ? _konumaYakinlas : _kabeyeUzaklastir,
+            icon: Icon(
+              _kabeyeUzaklastirildi ? Icons.my_location : Icons.public,
+            ),
+            label: Text(
+              _kabeyeUzaklastirildi
+                  ? t('konuma_yakinlas')
+                  : t('kabeye_uzaklastir'),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPusulaEkrani(
+    bool isDark,
+    double? fark,
+    bool hizali,
+    Color okRengi,
+  ) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (_hataMesaji != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12, left: 24, right: 24),
+              child: Text(
+                _hataMesaji!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.amber, fontSize: 13),
+              ),
+            ),
+          Text(
+            hizali ? t('kible_hizalandi') : t('kible_cevir'),
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: hizali ? Colors.greenAccent.shade400 : null,
+            ),
+          ),
+          const SizedBox(height: 28),
+          SizedBox(
+            width: 240,
+            height: 240,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Container(
+                  width: 230,
+                  height: 230,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: hizali
+                          ? Colors.greenAccent.shade400
+                          : (isDark ? Colors.white24 : Colors.black26),
+                      width: hizali ? 3 : 1.5,
+                    ),
+                  ),
+                ),
+                Transform.rotate(
+                  angle: ((fark ?? 0) * math.pi / 180.0),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.navigation_rounded,
+                        size: 96,
+                        color: okRengi,
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+          if (_kibleAcisi != null)
+            Text(
+              '${_kibleAcisi!.toStringAsFixed(1)}°  •  ${_mesafeKm?.toStringAsFixed(0) ?? '--'} km',
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 8. ETKİLEŞİMLİ (KAYDIRILABİLİR & YAKINLAŞTIRILABİLİR) VAKİT GRAFİĞİ
 // ============================================================================
 
 class VakitGrafikSayfasi extends StatefulWidget {
   final String sehirAdi;
+  final String lang;
   final List<GunlukVakit> kayitlar;
 
   const VakitGrafikSayfasi({
     super.key,
     required this.sehirAdi,
+    required this.lang,
     required this.kayitlar,
   });
 
@@ -2507,15 +3266,6 @@ class VakitGrafikSayfasi extends StatefulWidget {
 }
 
 class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
-  static const List<String> _vakitAdlari = [
-    'İmsak',
-    'Güneş',
-    'Öğle',
-    'İkindi',
-    'Akşam',
-    'Yatsı',
-  ];
-
   static const List<Color> _renkler = [
     Color(0xFF38BDF8),
     Color(0xFFFACC15),
@@ -2525,7 +3275,7 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
     Color(0xFFA78BFA),
   ];
 
-  int _seciliVakit = -1; // -1 = Tümü, 0..5 = tek vakit
+  int _seciliVakit = -1;
   double _xMin = 0;
   double _xMax = 30;
   double _yMin = 0;
@@ -2540,7 +3290,10 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
   int? _seciliGunIndex;
   int _bugunIndex = -1;
 
-  late List<List<double>> _seriler; // [6][N] dakika cinsinden
+  late List<List<double>> _seriler;
+
+  List<String> get _vakitAdlari => AppL10n.vakitIsimleri(widget.lang);
+  String get _localeKod => widget.lang == 'en' ? 'en_US' : 'tr_TR';
 
   @override
   void initState() {
@@ -2572,14 +3325,12 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
       _xMin = 0;
       _xMax = 1;
     } else if (n > 45 && _bugunIndex != -1) {
-      // Yıllık veride varsayılan olarak bugünün etrafında ~35 günlük pencere aç (serbestçe kaydırılabilir)
       _xMin = math.max(-0.5, _bugunIndex - 15.0);
       _xMax = math.min(n - 0.5, _xMin + 35.0);
     } else {
       _xMin = -0.5;
       _xMax = n - 0.5;
     }
-
     _yAraliginiHesapla();
   }
 
@@ -2618,10 +3369,9 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('${widget.sehirAdi} — Vakit Grafiği'),
+        title: Text('${widget.sehirAdi} — ${AppL10n.tr(widget.lang, 'grafik_baslik')}'),
         actions: [
           IconButton(
-            tooltip: 'Tüm Veriyi Sığdır',
             icon: const Icon(Icons.fit_screen),
             onPressed: () {
               setState(() {
@@ -2632,7 +3382,6 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
             },
           ),
           IconButton(
-            tooltip: 'Sıfırla',
             icon: const Icon(Icons.restart_alt),
             onPressed: () => setState(_gorunumuSifirla),
           ),
@@ -2640,7 +3389,6 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
       ),
       body: Column(
         children: [
-          // Vakit filtre çipleri
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2649,7 +3397,7 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: ChoiceChip(
-                    label: const Text('Tümü'),
+                    label: Text(AppL10n.tr(widget.lang, 'tumu')),
                     selected: _seciliVakit == -1,
                     onSelected: (_) => setState(() {
                       _seciliVakit = -1;
@@ -2676,8 +3424,6 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
               ],
             ),
           ),
-
-          // Grafik Alanı (Kaydırılabilir & Yakınlaştırılabilir)
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -2757,8 +3503,6 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
               },
             ),
           ),
-
-          // Seçili Günün Vakit Özet Kartı
           if (secilenKayit != null)
             Container(
               width: double.infinity,
@@ -2774,7 +3518,7 @@ class _VakitGrafikSayfasiState extends State<VakitGrafikSayfasi> {
               child: Column(
                 children: [
                   Text(
-                    '${DateFormat('dd MMMM yyyy EEEE', 'tr_TR').format(secilenKayit.tarih)}  •  ${secilenKayit.hicriTarih}',
+                    '${DateFormat('dd MMMM yyyy EEEE', _localeKod).format(secilenKayit.tarih)}  •  ${secilenKayit.hicriTarih}',
                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
                     textAlign: TextAlign.center,
                   ),
@@ -2877,7 +3621,6 @@ class _VakitGrafikPainter extends CustomPainter {
       return Offset(sx, sy);
     }
 
-    // Y ekseni (Saatler)
     final yStep = _uygunAdim(
         (yMax - yMin).abs(), [5, 10, 15, 30, 60, 120, 180, 240], 6);
     var yVal = (yMin / yStep).floor() * yStep;
@@ -2899,7 +3642,6 @@ class _VakitGrafikPainter extends CustomPainter {
       yVal += yStep;
     }
 
-    // X ekseni (Günler)
     final xStep = _uygunAdim(
         (xMax - xMin).abs(), [1, 2, 5, 7, 15, 30, 60], 6).toInt();
     var xVal = math.max(0, (xMin / xStep).floor() * xStep);
@@ -2921,7 +3663,6 @@ class _VakitGrafikPainter extends CustomPainter {
       xVal += xStep;
     }
 
-    // Çerçeve
     canvas.drawRect(
       rect,
       Paint()
@@ -2932,7 +3673,6 @@ class _VakitGrafikPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(rect);
 
-    // Bugün dikey çizgisi
     if (bugunIndex >= 0 && bugunIndex >= xMin && bugunIndex <= xMax) {
       final bx = toScreen(bugunIndex.toDouble(), yMin).dx;
       canvas.drawLine(
@@ -2944,7 +3684,6 @@ class _VakitGrafikPainter extends CustomPainter {
       );
     }
 
-    // Seçili gün vurgusu
     if (seciliGunIndex != null &&
         seciliGunIndex! >= 0 &&
         seciliGunIndex! >= xMin &&
@@ -2959,14 +3698,13 @@ class _VakitGrafikPainter extends CustomPainter {
       );
     }
 
-    // Vakit eğrileri
     final cizilecekler =
         seciliVakit == -1 ? [0, 1, 2, 3, 4, 5] : [seciliVakit];
     final bas = math.max(0, xMin.floor() - 1);
     final bit = math.min(kayitlar.length - 1, xMax.ceil() + 1);
 
     for (final v in cizilecekler) {
-      final path = Path();
+      final path = ui.Path();
       bool ilk = true;
       final linePaint = Paint()
         ..color = renkler[v]
@@ -2984,7 +3722,6 @@ class _VakitGrafikPainter extends CustomPainter {
       }
       canvas.drawPath(path, linePaint);
 
-      // Yakınlaştırıldığında noktaları da göster
       if ((xMax - xMin) <= 45) {
         final dotPaint = Paint()..color = renkler[v];
         for (int i = bas; i <= bit; i++) {
