@@ -20,16 +20,21 @@
 * **Android Widget Desteği:**
     * **Bilgi Widget'ı (2x1):** Sıradaki vakti ve kalan süreyi ana ekranda gösterir.
     * **Toggle Widget (1x1):** İnteraktif, renk değiştiren özel kutu widget'ı.
-* **Çoklu Şehir Desteği:** Çorum, Niğde ve Ankara için özel veri setleri.
-* **Minimalist Açılış:** Göz yormayan, logosuz siyah "Splash Screen" ve "NV" tipografisi.
-* **Performans:** CSV tabanlı veri yapısı ve optimize edilmiş bir algoritmaya sahiptir.
+* **Çoklu Şehir Desteği**
+* **Haritada Kıble Gösterimi**
+* **Sade Arayüz**
+* **Performans** CSV tabanlı veri yapısı ve optimize edilmiş bir algoritmaya sahiptir.
 
 
 ## Ekran Görüntüleri
 
-| Ana Ekran Görüntüsü #1 | Ana Ekran Görüntüsü #2 |
+|<img width="1080" height="2400" alt="Screenshot_2026-12-21-09-43-27-60_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/47cb5a0c-ada2-4fc7-bd10-c9daec92f64f" />|<img width="1080" height="2400" alt="Screenshot_2026-12-21-09-44-21-73_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/a4f02a6c-fc49-4cb7-8bfb-e79a68973d0e" />|
 |:---:|:---:|
-|<img width="921" height="2048" alt="image" src="https://github.com/user-attachments/assets/98d81c37-98a6-4082-8000-01b5d8fc0669" />| <img width="921" height="2048" alt="image" src="https://github.com/user-attachments/assets/8409af03-6cac-4ba3-ae29-de5168a8a366" />|
+|<img width="1080" height="2400" alt="Screenshot_2026-12-21-09-41-08-94_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/e120e7ea-5268-4a0d-a84c-7c2ea74fbac9" />|<img width="1080" height="2400" alt="Screenshot_2026-12-21-09-43-01-37_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/5bb3b42b-c778-465b-8973-e5eacd15f1e2" />|
+|:---:|:---:|
+| <img width="1080" height="2400" alt="Screenshot_2026-12-21-09-44-55-31_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/e60f7b3e-2060-4ef7-86b1-bebc7804d4c8" />|<img width="1080" height="2400" alt="Screenshot_2026-12-21-09-45-38-02_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/1403ef60-8ef6-4ad1-94d7-f9c43eb68f00" />|
+|:---:|:---:|
+|<img width="1080" height="2400" alt="Screenshot_2026-12-21-09-45-54-06_73048855abb7864f5853ab20a21758e6" src="https://github.com/user-attachments/assets/00572390-bdd2-4472-ac41-25f96ead3130" />|<img width="1080" height="2092" alt="Screenshot_2026-12-21-09-48-27-15_b783bf344239542886fee7b48fa4b892" src="https://github.com/user-attachments/assets/4303c651-ac9f-449f-af4c-616a38b274e0" />|
 
 | Bildirim Görüntüleri |
 |:---:|
